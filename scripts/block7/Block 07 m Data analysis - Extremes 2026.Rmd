@@ -1,0 +1,578 @@
+---
+title: "Extreme value analysis"
+author: "Markus Weiler"
+date: "3/12/2026"
+output:
+  html_document:
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Outline
+In this lesson, we will learn how to:
+
+* Define extremes
+* Identify and fit suitable extreme value distributions
+* Compute return periods of past events
+* Estimate magnitudes for events with a certain return period
+
+In order to do this, we will use the DWD precipitation time series from Freiburg at daily resolution:
+
+
+## Load some useful packages
+
+```{r, results='hide', message=FALSE}
+### Load some useful packages
+library(ismev)
+library(evd)
+library(goftest)
+library(ADGofTest)
+library(extRemes)
+
+require(moments)
+require(lmomco)
+require(MASS)
+require(fitdistrplus)
+require(ismev)
+
+library(POT)
+library(lubridate)
+```
+## Read in and visualize time series Freiburg
+We know these series already from the time series lecture where we focused on temporal characteristics. Here, we want to focus on extreme temperatures and extreme discharge values.
+
+### Precipitation
+```{r ,fig.height = 5, fig.width = 9}
+
+## read DWD daily precip data
+
+# long term data Freiburg
+fileVector <- "data/tageswerte_RR_01443_18740101_20251231_hist/produkt_nieder_tag_18740101_20251231_01443.txt"
+
+data <-read.table(fileVector,sep=';', header=TRUE, row.names = NULL)
+
+# replace missing values
+wo_na <- which(data$RS == -999)
+if (length(wo_na) > 0) {data$RS[wo_na] <- NA}
+#if (length(wo_na) > 0) {data$RS[wo_na] <- 0}  # depending on the further analysis
+
+# date
+data$Date <- strptime(as.character(data$MESS_DATUM), format = "%Y%m%d")
+
+plot(data$Date,data$RS,type='l',
+     xlab='Time (day)', ylab='Precipitation (mm)',main='Precipitation')
+
+
+```
+
+## Introduction
+Extreme value analyses (EVA) quantify the behavior of a process at unusually large or small levels. One can e.g. think of extremely hot or cold temperatures or extremely high or low discharge values, i.e. floods and droughts.
+A main goal in EVA is to estimate the probability of events that are more extreme than any that have already been observed.
+As an example, an city planer may be interested in knowing the magnitude of a precipitation event likely to occur in average every 100 years. However, available data may span a much shorter period than that, e.g. just 20-50 years. The challenge here is to estimate extreme events that may occur over the next 100 years given the short history. Extreme value theory provides a framework of this type that allows for extrapolations of extremes.
+
+## Definition of extremes
+There are two main ways of defining extremes: the block maxima/minima and peak-over-threshold/below-threshold-level approach.
+
+### Block maxima/minima (BM)
+The block maxima/minima approach  defines the highest/lowest value within a block of time as an extreme. The block size is often chosen to be 1 year. In this case, we talk about then annual maxima (AM) approach. However, block size could also be the length of a season or a week. While the block maxima/minima approach is a simple way of defining extremes, it does often not make best use of the data. I.e. some extremes may be undetected because there may be two very high observations within a block among which only the highest one is defined as an extreme.
+For the sake of simplicity, we are in the following going to focus on the 'high' extremes only. Note, however, that all the concepts and approaches discussed below are equally valid if applied to 'low' extremes.
+
+We apply the AM approach to our precipitation time series in order to identify extreme rainfall events.
+
+```{r, fig.height = 5, fig.width = 9}
+### create a year column
+data$YYYY <- format(data$Date,'%Y')
+### extract extremes, e.g. AM
+ams <- data.frame()
+ams <- do.call("rbind", by(data, data$YYYY,
+                                   function(x) x[which.max(x$RS), ]))
+### visualize extracted events
+par(mfrow=c(1,1))
+plot(data$Date,data$RS,type='l',ylab='Precipitation (mm/day)',xlab=c('Time (day)'))
+### add AM events
+points(ams$Date,ams$RS,col='green')
+### define first days of year
+first_date <- paste(unique(format(data$Date, "%Y")),"-01-01",sep="")
+first_date <- paste(first_date,  "01:00:00",sep=" ")
+first_date <- strptime(first_date,format="%Y-%m-%d %H:%M:%S",tz="GMT")
+
+### divide time series into years
+abline(v=as.numeric(first_date),col="grey",lty=2)
+
+```
+
+
+
+## Probabilities and return periods
+We can now use one or both of these  samples to solve two different types of problems:
+
+1. Determine the return period of a specific observed event.
+2. Determine the magnitude of an event with a specific return period.
+
+The return period defines the mean recurrence interval between two events with a certain magnitude. It is defined as 
+
+$T=\frac{1}{1-p}$,
+where $p$ is the non-occurrence probability of a certain event. I.e. in order to define the return period of an event (answer question (1)), we need to define its non-occurrence probability, which requires specifying its distribution. If we want to answer question (2), we need to determine the quantile corresponding to $p=1-(1/T)$. I.e. if we are interested in the event with return period $T=100$, a frequently used design target for hydraulic structures, we need to find the value of the distribution corresponding to $p=0.99$. Establishing the relationship between probabilities and quantiles (discharge estimates), requires defining the distribution of our extreme value sample. We do this using frequency analysis. While question 1 can theoretically be answered using empirical frequency analysis, question 2 requires a model and therefore theoretical frequency analysis in order to allow for extrapolation.
+
+## Frequency analysis
+The probability distribution function of a random variable $X$, e.g. discharge or temperature, is defined as 
+$F(x)=\text{Pr} \{X \le x\}$.
+$F$ is usually unknown and we want to either define it empirically or find families of models $F^n$ that allow us to describe our extreme events. To do this, we use the observed AM or POT samples. 
+
+### Empirical distribution
+The probability of a past event can be determined empirically using a concept called plotting positions.
+In this approach, values are first ranked in order of magnitude. Second, each rank $m$ is assigned a probability $p$. There are different ways of associating ranks with probabilities, called plotting positions. A common plotting position often used in frequency analysis is the Weibull plotting position which is defined as
+
+$p=\frac{m}{N+1}$,
+where $m$ is the rank of an observation and $N$ the sample size.
+
+
+#  Start with some exploratory analysis
+
+```{r, fig.height = 5, fig.width = 9}
+
+# select annual max
+
+extrem <- ams$RS[which(ams$YYYY > 1900)]
+
+extrem <- sort(extrem)
+n <- length(extrem)
+Femp <- 1:n/(n+1)   # probability
+
+par( mfrow = c(1, 2), cex=1.2)
+plot(Femp,sort(extrem), xlab="Non-Exceedance Probability (1-p)", ylab="Daily Rainfall (mm)")
+
+Temp <- sort(1/Femp)    #return period
+plot(Temp, extrem, xlim=c(1,200), ylim=c(min(extrem)*.9,max(extrem)*1.1), log="x", xlab="Return Period", ylab="Daily Rainfall (mm)")
+
+par( mfrow = c(1, 1), cex=1.2)
+
+```
+
+What do these plots tell us about the relationship between return period and magnitude and potential weaknesses of this approach?
+
+Plotting positions have limitations particularly when it comes to very extreme events and to extrapolation. We therefore usually prefer to use a theoretical distribution unless our observed sample is very large.
+
+
+
+### Theoretical distributions
+Depending on the type of sample (AM vs. POT), we will use different types of distributions to fit our data. The use of such a theoretical distribution will allow us to extrapolate to unobserved values.
+
+## Extreme value distributions
+Extreme value distributions are characterized by their heavy tails. This is very different from commonly used distributions such as the normal distribution, which does not allow us to model heavy tail behavior. 
+
+```{r ,fig.height = 4, fig.width = 10}
+### look at exmpirical density of AM sample.
+par(mfrow=c(1,3))
+hist(ams$RS,breaks=10,xlab='Discharge (m3/s)',main='AM')
+
+### and as a comparison a typical normal distribution
+hist(rnorm(0,1,n=100),breaks=10,xlab='Value',main='Normal distribution')
+```
+
+Because of the heavy tails, we use special distributions for extreme values to statistically model AM and POT samples. AM series are typically modeled using generalized extreme value (GEV) distributions and POT series using Generalized Pareto (GP) distributions. 
+
+### GEV
+The GEV distribution used to model BM and AM series is defined as 
+
+$G(z)=\text{exp} \{-[1+\xi(\frac{z-\mu}{\sigma})]^{-1/\xi}\}$,
+where $\mu$ is the location parameter, $\sigma$ the scale parameter, and $\xi$ the shape parameter.
+
+Depending on the value of the form of the tail and therefore the shape parameter $\xi$, the distribution belongs to the Gumbel, Frechet and Weibull family. Each family has a location and scale parameter and the Frechet and Weibull families have an additional shape parameter. If $\xi>0$, the distribution belongs to the Frechet family while $\xi<0$ indicates the Weibull family.
+
+In the case of block minima, e.g. low flows or extremely low temperatures, the GEV adjusts to
+
+$G(z)=1-\text{exp} \{-[1-\xi(\frac{z-\mu}{\sigma})]^{-1/\xi}\}$,
+where $\mu$ is $-\mu$. Alternatively, one can fit the GEV distribution for maxima to the data $-z_1,...,-z_m$.
+
+### GPD
+The GP distribution for values exceeding a high threshold $u$ is defined as
+
+$H(y)=1-(1+\frac{\xi y}{\tilde{\sigma}})^{-1/\xi}$,
+where $\tilde{\sigma}=\sigma+\xi(u-\mu)$.
+
+Again, $\xi$ is dominant in determining the qualitative behavior of the GP distribution. If $\xi<0$, the distribution of excesses has an upper bound and if $\xi>0$, the distribution has no upper limit.
+
+## many more
+
+But there are many other extreme value distributions (see lecture). One problem is to find out, which distribution would best fit the observed sample. Some packages, like the fitdistrplus package, offer the possibility to do an explorative data analysis using the Cullen and Frey graph:
+
+#  Start with exploratory analysis
+
+```{r}
+
+# skewness -kurtosis plot
+descdist(extrem, discrete=FALSE, boot=500)
+
+```
+
+
+## Distribution fitting and goodness-of-fit testing
+
+### Fitting/parameter estimation
+Many techniques have been proposed for parameter estimation in extreme value models. These include graphical techniques based on versions of probability plots, moment-based techniques in which functions of model moments are equated with their empirical equivalents, procedures in which the parameters are estimated as specified functions of order statistics, and likelihood-based methods. Likelihood-based techniques are particularly attractive because of their adaptability to complex model building. The maximization of the likelihood can be performed using numerical optimization algorithms. 
+In the following, examples of different parameter estimation methods are shown using a variety of different distributions.
+
+
+#### Fitting distribution: Methods of Moments
+
+```{r, fig.height = 5, fig.width = 9}
+# Method of Moments 
+
+mean_ex <- mean(extrem)
+sd_ex <- sd(extrem)
+sk_e <- skewness(extrem)
+print(c(mean_ex, sd_ex, sk_e))
+
+F <- 1:1000/(1000+1)    #vector with probabilites to estimate
+T <- sort(1/F)          #vector with corresponding return periods (x-axis for typical plot)
+
+plot(Temp, extrem, xlim=c(1,200), ylim=c(min(extrem)*.9,max(extrem)*1.1), log="x", xlab="Return Period", ylab="Daily Rainfall (mm)")
+lines(T,qlnorm(F,meanlog=mean(log(extrem)), sdlog=sd(log(extrem)),log=FALSE),col="blue", lwd=2)  # lognormal Verteilung
+lines(T,qgumbel(F,mean_ex-0.45*sd_ex, 0.78*sd_ex),col="red", lwd=2)# Gumbel
+
+legend('topleft',legend=c('Log-Normal', 'Gumbel'),
+       col=c('blue','red'),lty=1)
+
+```
+
+
+
+#### Fitting distribution: L-Moments
+
+
+```{r, fig.height = 5, fig.width = 9}
+#L-Moments  in package "lmomco" 
+
+lmom.ub(extrem)
+
+plot(Temp, extrem, xlim=c(1,1000), ylim=c(min(extrem)*.9,max(extrem)*1.5), log="x", xlab="Return Period", ylab="Daily Rainfall (mm)")
+
+PE3 <- parpe3(lmom.ub(extrem))            # L-Moments fpr Pearson 3
+lines(T,quape3(F,PE3),col="green", lwd=2)   # Pearson III using L-Moments
+
+WEI <- parwei(lmom.ub(extrem))
+lines(T,quawei(F,WEI),col="cyan", lwd=2)   # Weibul using L-Moments
+
+GUMB <- pargum(lmom.ub(extrem))
+lines(T,quagum(F,GUMB),col="darkred", lwd=2)   # Gumbel using L-Moments
+
+GEV <- pargev(lmom.ub(extrem))
+lines(T,quagev(F,GEV),col="blue", lwd=2)   # GEV using L-Moments
+
+legend('topleft',legend=c('Pearson II','Weibul', 'Gumbel', 'GEV'),
+       col=c('green','cyan',"darkred","blue"),lty=1)
+```
+
+#### Fitting distribution: Uncertainty with Bootstrapping
+
+```{r, fig.height = 5, fig.width = 7}
+##Bootstrap for GEV as an example
+N <- 5000
+preds.pear.boot  <- matrix(0, nrow=N, ncol=length(F))
+b <- 1:length(extrem)
+
+for (i in 1:N){
+  random.set <- sample(b, replace=TRUE)
+  GEV <- pargev(lmom.ub(extrem[random.set]))
+  preds.pear.boot[i,] <- quagev(F,GEV)
+}
+# the fit with all observations
+GEV <- pargev(lmom.ub(extrem))
+
+quantile.mat <- matrix(NA, nrow=2, ncol=length(F))
+quantile.mat[1,] <- apply(preds.pear.boot, 2, quantile, probs=c(.025, .975))[1,]
+quantile.mat[2,] <- apply(preds.pear.boot, 2, quantile, probs=c(.025, .975))[2,]
+
+plot(Temp, extrem, xlim=c(1,1000), ylim=c(min(extrem)*.9,max(extrem)*1.8), log="x", xlab="Return Period", ylab="Daily Rainfall (mm)")
+lines(T,quagev(F,GEV),col="blue", lwd=2)
+lines(T,quantile.mat[1,],col="blue", lty=2, lwd=2) 
+lines(T,quantile.mat[2,],col="blue", lty=2, lwd=2) 
+
+
+# read Return value for Return period T=100 and 1000y
+quagev(1-0.01,GEV)
+quagev(1-0.001,GEV)
+
+```
+
+#### Fitting distribution: Maximum-Likelihood Method
+
+
+```{r, fig.height = 5, fig.width = 7}
+# Example Log-Normal
+# using the MASS package
+
+par_log <- fitdistr(extrem,"log-normal")
+par_log$estimate
+par_log$sd
+par_log$loglik
+plot(Temp, extrem, xlim=c(1,1000), ylim=c(min(extrem)*.9,max(extrem)*1.5), log="x", xlab="Return Period", ylab="Daily Rainfall (mm)")
+
+lines(T,qlnorm(F,par_log$estimate[1],par_log$estimate[2],log=FALSE),col="green", lwd=2)  # lognormal ML
+lines(T,qlnorm(F,par_log$estimate[1]+par_log$sd[1],par_log$estimate[2]+par_log$sd[2],log=FALSE),col="green", lwd=2, lty=2)  # lognormal ML convidence
+lines(T,qlnorm(F,par_log$estimate[1]-par_log$sd[1],par_log$estimate[2]-par_log$sd[2],log=FALSE),col="green", lwd=2, lty=2)  # lognormal ML convidence
+
+# Example Weibull
+fitW <- fitdist(extrem, "weibull")
+lines(T,qweibull(F,fitW$estimate[1],fitW$estimate[2]),col="red", lwd=2)
+
+# compare with other distributions
+fitln <- fitdist(extrem, "lnorm")
+fitg <- fitdist(extrem, "gamma")
+lines(T,qgamma(F,fitg$estimate[1],fitg$estimate[2]),col="blue", lwd=2)
+
+legend('topleft',legend=c('Lognormal','Weibull', 'Gamma'),
+       col=c('green','red',"blue"),lty=1)
+
+
+
+# some diagnostics
+cdfcomp(list(fitW, fitln, fitg), horizontals = TRUE, verticals = TRUE, datacol = "gray")
+denscomp(list(fitW, fitln, fitg))
+ppcomp(list(fitW, fitln, fitg))
+
+```
+# defining your own distribution functions, here for the Gumbel distribution
+```{r, fig.height = 10, fig.width = 10}
+dgumbel <- function(x, a, b) 1/b*exp((a-x)/b)*exp(-exp((a-x)/b))
+pgumbel <- function(q, a, b) exp(-exp((a-q)/b))
+qgumbel <- function(p, a, b) a-b*log(-log(p))
+
+fitgumbel <- fitdist(extrem, "gumbel", start=list(a=10, b=10))
+summary(fitgumbel)
+plot(fitgumbel)
+```
+
+
+
+
+# diognsotsics from ismev
+```{r, fig.height = 10, fig.width = 10}
+gevfit <- gev.fit(extrem)
+gev.diag(gevfit)
+
+#The package also provides some goodness-of-it statistics as text output:
+gofstat(list(fitW, fitln, fitg,fitgumbel), fitnames = c("weibull", "lnormal", "gamma", "gumbel"))
+```
+
+
+
+
+
+
+### Peak-over-threshold/threshold-level approach
+An alternative to the BM approach is the peak-over-threshold (POT) for high values and the corresponding threshold-level-approach for low values. This approach defines a threshold, above/below which values are defined as extremes. This approach makes better use of the data than the BM approach because all high values are defined as extremes but it requires the choice of a threshold. The threshold is usually specified as a certain quantile of the daily distribution.
+
+We apply the POT approach to identify extremes time series. As a threshold we use the 99% quantile of daily discharge. Independence between events is ensured by prescribing a minimum time lag of 10 days between events. Note that changing the threshold will change the number of extremes identified. A higher threshold will decrease the number of events selected while a lower threshold will include more events. 
+The issue of threshold choice reduces fo finding a  balance between bias and variance. A too low threshold is likely to violate the asymptotic basis of the model, leading to bias while a too high threshold will generate few excesses with which the model can be estimated, leading to high variance. We often choose the threshold such that approximately 2-3 events per year are chosen on average.
+
+We can either try to come up with code to extraxt independet events above a threshold ourself:
+```{r, fig.height = 5, fig.width = 9}
+### only select a shorter time series as this is usually the case when applying POT:
+wo_sel <- which(data$YYYY > 1960)
+data1 <- data.frame(time=data$Date[wo_sel], obs = data$RS[wo_sel])
+
+
+### plot time series
+plot(data1$time,data1$obs,type='l',ylab='Rainfall (mm)',xlab=c('Time (day)'))
+### compute threshold: 99% quantile as a strating point
+threshold <- quantile(data1$obs,probs=0.99,na.rm=TRUE)
+abline(h=threshold,col="grey",lty=1)
+
+### determine values over threshold
+pot <- data1[which(data1$obs>threshold),]
+### plot pot events
+# points(pot$Date,pot$Wert,col="green")
+        
+### choose only one event per month
+pot$timestamp <- format(pot$time,format="%Y %m")
+          
+### choose unique timestamps
+events <- unique(pot$timestamp)
+### assign event ids
+pot$event_id <- NA
+event_df <- NA
+for(i in 1:length(events)){
+  pot$event_id[which(pot$timestamp%in%events[i])] <- i
+  ### determine max of individual events
+  max_d <- max(pot$obs[pot$event_id==i])
+  ### set up data frame with time of occurrence and maximum dischcharge
+  event <- pot[pot$event_id==i,][which.max(pot$obs[pot$event_id==i]),]
+  ### append to dataframe
+  event_df <- rbind(event_df,event)
+}
+### omit first row
+event_df <- event_df[-1,]
+event_df_orig <- event_df
+          
+### remove non-independent events: prescribe a minimum time lag between independent events
+time_lag <- 10
+### run through all events
+for(i in 1:length(row.names(event_df))){
+  ### determine date of occurrence of event i
+  date_occ <- event_df[i,]$time
+  ### compute time difference to other events and determine thos events closer than time lag
+  pos_close <- which(abs(event_df$time-date_occ)/(60*60*24)<time_lag)
+  ### if an event is not separated by the prescribed time lag, remove the smaller of the two
+  if(length(pos_close)>1){
+    for(p in 2:length(pos_close)){
+      if(event_df[i,]$obs>event_df[pos_close[p],]$obs){
+      ### remove event post_close[p]
+      event_df[pos_close[p],]<-NA}
+      else{
+      ### remove tested event
+      event_df[i,]<-NA
+      }
+    }
+  }else{
+    event_df <-event_df ### if event is independent already
+  }
+}
+          
+### remove dependent events
+event_df <- event_df[apply(event_df, 1, function(y) !all(is.na(y))),]
+### reassign event ids
+event_df$event_id <- seq(1:length(event_df$event_id))
+### add to plot
+points(event_df$time,event_df$obs,col="red")
+### store pot events
+pot <- event_df
+```
+
+
+Let's compare to two samples AM and POT.
+
+```{r, fig.height = 5, fig.width = 9}
+### time series
+plot(data1$time,data1$obs,type='l',ylab='Rainfall (mm)',xlab=c('Time'))
+
+points(pot$time,pot$obs,col="red", cex=1.5)
+
+### AM events
+points(ams$Date,ams$RS,col="green",pch=19)
+
+### legend
+legend('topright',legend=c('AM','POT'),pch=c(19,1),col=c('green','red'),bty='n')
+```
+
+What do we notice?
+
+
+# extract POT using the POT package
+or use a function in the POT package to identify independet clusters of exceedences of a time series:
+
+```{r, fig.height = 5, fig.width = 9}
+
+### only select a shorter time series as this is usually the case when applying POT:
+wo_sel <- which(data$YYYY > 1960)
+data1 <- data.frame(time=decimal_date(data$Date[wo_sel]), obs = data$RS[wo_sel])  # for the POT, time needs to be in years
+
+events <- clust(data1, threshold*.7, tim.cond = 8 / 365, clust.max = TRUE)
+
+#clust(data1, threshold, tim.cond = 8 / 365, clust.max = TRUE, plot = TRUE)
+
+par(mfrow=c(2,2))
+mrlplot(events[,"obs"])
+diplot(events)
+tcplot(events[,"obs"], which = 1)
+#tcplot(events0[,"obs"], which = 2)
+
+# use the original theshold, as this seems reasonable and reextract
+
+events <- clust(data1, threshold, tim.cond = 8 / 365, clust.max = TRUE)
+
+par(mfrow=c(1,1))
+plot(data1$time,data1$obs,type='l',ylab='Rainfall (mm)',xlab=c('Time (day)'))
+
+abline(h=threshold,col="grey",lty=1)
+
+points(events[,"time"],events[,"obs"],col="red")
+
+```
+The Mean residual life plot - top left panel- indicates that a threshold around 20mm should be adequate. However, the selected threshold must be low enough to have enough events above it to reduce variance while not too low as it increase the bias.
+
+
+
+```{r, fig.height = 5, fig.width = 7}
+# calculte the mean numer of events per year
+npy <- length(events[,"obs"]) / diff(range(data1$time))
+print(npy)
+
+extrem_pot <- events[,"obs"]
+extrem_pot <- sort(extrem_pot)
+
+n <- length(extrem_pot)
+
+# partielle serie basiert auf KOSTRA, Gleichung 5: Ti = ni + 0.2 / ri - 0.4 * Messdauer (Jahre) / ni
+Ti = (n + 0.2) / (1:n - 0.4) * diff(range(data1$time))/ n
+Ti = rev(Ti)
+
+F <- 1:1000/(1000+1)    #vector with probabilites to estimate
+T <- sort(1/F)          #vector with corresponding return periods (x-axis for typical plot)
+
+# use to define threshold (= precip for Return period =1 year)
+modk <- lm(extrem_pot ~ log(Ti))
+thres = modk$coeff[1]
+
+# Let’s fit the GPD.
+
+mle <- fitgpd(events[,"obs"], thresh = threshold, est = "mle")
+
+fit <- qgpd(F, loc = thres, scale = mle$param[1], shape = mle$param[2])
+
+plot(Ti, extrem_pot, xlim=c(.5,200), ylim=c(min(extrem)*.9,max(extrem)*1.2), log="x", xlab="Return Period", ylab="Daily Rainfall (mm)")
+lines(T,fit,col="blue", lwd=2)
+
+
+# include to see PP, QQ, density and RLP plots
+#par(mfrow=c(2,2))
+#plot(mle, npy = npy)
+
+
+
+```
+
+# comparing result from POT and AMS
+```{r, fig.height = 5, fig.width = 7}
+plot(Ti, extrem_pot, xlim=c(.5,500), ylim=c(min(extrem)*.9,max(extrem)*1.5), log="x", xlab="Return Period", ylab="Daily Rainfall (mm)")
+lines(T,fit,col="blue", lwd=2)
+
+ 
+
+# and the same for the AMS series since 1900
+extrem <- sort(ams$RS[which(ams$YYYY > 1900)])
+gevfit <- gev.fit(extrem) 
+lines(T,qgev(F, loc=gevfit$mle[1], scale=gevfit$mle[2], shape=gevfit$mle[3]),col="green", lwd=2)
+points(Temp, extrem, col="green")
+
+# do the same for the AMS series since 1980 with the GEV distribution
+extrem <- ams$RS[which(ams$YYYY > 1980)]
+gevfit <- gev.fit(extrem) 
+lines(T,qgev(F, loc=gevfit$mle[1], scale=gevfit$mle[2], shape=gevfit$mle[3]),col="red", lwd=2)
+
+### legend
+legend('topleft',legend=c('GDP','GEV >1900', 'GEV >1980'),lty=1 ,col=c('blue','green','red'),bty='n')
+
+```
+Why are the distributions different? 
+
+
+
+## Further reading
+
+* Extreme value analysis: Coles (2001). An Introduction to Statistical Modeling of Extreme Values.
+* Flood frequency analysis: Meylan et al. (2012). Predictive hydrology. A frequency analysis approach
+* Plotting positions: Cunnane (1977). Unbiased plotting positions - a review.
+* Goodness-of-fit tests: Chernobay et al. (2015). Composite goodness-of-fit tests for left-truncated loss samples.
+* Multivariate extremes and copulas: Joe (2015). Dependence modeling with copulas, Genest and Favre (2007). Everything you always wanted to know about copulas.
+
+## Exercises
+
+1. Again work with the time series you have downloaded in the time series analysis exercise.
+2. Extract extremes of your phenomena using either the AM or POT approach.
+3. Identify and fit a suitable extreme value distribution to your data and evaluate its fit.
+4. Use the distribution to (a) determine the return period of the most extreme event in your sample and (b) to estimate the value of an extreme with a return period of 50 years.
