@@ -1,0 +1,227 @@
+---
+title: "Mid-term report: Trends and extremes in tower climate"
+author: "Gian Luca von Raesfeld"
+date: today
+format:
+  html:
+    toc: true
+    code-fold: true
+    embed-resources: true
+execute:
+  warning: false
+---
+
+Project repository: <https://github.com/GvonRa/datascience_env_monit>
+
+# Introduction
+
+**Research question:** Did the annual mean and annual maximum ERA5 air temperature change at my five flux towers from 1981 to 2024, and did annual maxima increase more strongly than annual means?
+
+**Hypothesis:** Both annual mean and annual maximum temperature increased because of recent regional warming. I expect the increase in annual maxima to be stronger than the increase in annual means.
+
+# Sites and data
+
+This report uses daily ERA5 air temperature (`TA_ERA`, °C) distributed within the FLUXNET ZIP files. ERA5 is reanalysis data, not a direct measurement at the tower. The common complete analysis period is 1981–2024. The annual maximum below means the highest daily mean temperature in a calendar year.
+
+# Annual series
+
+The script reads the ERA5 daily CSV from each tower's ZIP archive, treats `-9999` as missing, keeps the common analysis period, and calculates annual mean and maximum temperature. Only complete calendar years are retained; leap years require 366 valid days.
+
+```{r}
+#| include: false
+knitr::opts_knit$set(root.dir = "..")
+```
+
+```{r}
+source("scripts/reportscripts/alltowers_era5.R")
+```
+
+The table checks the number and year range of complete annual observations at each tower.
+
+```{r}
+knitr::kable(
+  coverage,
+  caption = "Coverage of complete annual ERA5 temperature observations by tower"
+)
+```
+
+Each panel shows one annual statistic for all towers. The LOESS curve is a visual smoother, not a formal trend test.
+
+```{r}
+#| fig-cap: "Annual ERA5 temperature mean and maximum by tower, 1981–2024. Curves show annual values; LOESS lines summarize the visual pattern."
+#| fig-width: 10
+#| fig-height: 7
+
+annual_temperature_long <- tidyr::pivot_longer(
+  annual_temperature,
+  cols = c(annual_mean_C, annual_max_C),
+  names_to = "statistic",
+  values_to = "temperature_C"
+) |>
+  dplyr::mutate(
+    statistic = dplyr::recode(
+      statistic,
+      annual_mean_C = "Annual mean",
+      annual_max_C = "Annual maximum of daily mean"
+    )
+  )
+
+ggplot2::ggplot(
+  annual_temperature_long,
+  ggplot2::aes(x = year, y = temperature_C, colour = site_id)
+) +
+  ggplot2::geom_line() +
+  ggplot2::geom_smooth(method = "loess", formula = y ~ x, se = FALSE) +
+  ggplot2::facet_wrap(~ statistic, scales = "free_y") +
+  ggplot2::labs(
+    x = "Year",
+    y = "Air temperature [°C]",
+    colour = "Tower"
+  ) +
+  ggplot2::theme_minimal()
+```
+
+Lag-1 autocorrelation describes how strongly each year's value is related to the previous year's value. We will account for this when interpreting the trend-test p-values.
+
+```{r}
+lag1_autocorrelation <- annual_temperature_long |>
+  dplyr::group_by(site_id, statistic) |>
+  dplyr::summarise(
+    lag1_acf = as.numeric(stats::acf(temperature_C, lag.max = 1, plot = FALSE)$acf[2]),
+    n_years = dplyr::n(),
+    .groups = "drop"
+  )
+
+knitr::kable(
+  lag1_autocorrelation,
+  digits = 2,
+  caption = "Lag-1 autocorrelation for each annual temperature series (n = annual observations)"
+)
+```
+
+# Trend and change-point tests
+
+The Block 6 tutorial introduces linear regression, the Mann–Kendall test with Sen's slope, and Pettitt's change-point test. Linear regression estimates a linear slope; Mann–Kendall tests for a monotonic trend without requiring it to be linear, and Sen's slope estimates its magnitude. Pettitt's test checks for one abrupt shift in the series. We report trend magnitudes in °C per decade and the estimated total change over 1981–2024 (43 elapsed years). The Pettitt magnitude is the difference in mean temperature after versus before its estimated change point.
+
+The tests below are applied separately to both annual statistics at each tower. A p-value below 0.05 is treated as statistically significant. The tests assume independent annual values; positive lag-1 autocorrelation can make p-values too small, so significance should be interpreted alongside the autocorrelation table above.
+
+```{r}
+source("scripts/reportscripts/trend_tests.R")
+```
+
+```{r}
+knitr::kable(
+  trend_results,
+  digits = 3,
+  caption = paste(
+    "Linear trend, Mann–Kendall/Sen trend, and Pettitt change-point results",
+    "for each tower and annual temperature statistic."
+  )
+)
+```
+
+The linear-regression and Mann–Kendall results indicate whether a gradual trend is supported by each method. Compare their directions and p-values, then compare the annual-maximum slopes with the annual-mean slopes to assess the hypothesis. Pettitt's test identifies a possible single abrupt shift, which is a different pattern from a gradual trend.
+
+# Extreme-value analysis
+
+We use the annual maximum of daily mean temperature as a block-maximum series. A two-parameter Gumbel distribution is fitted by the method of moments: its location and scale parameters are calculated from the sample mean and standard deviation. The Gumbel distribution is the zero-shape special case of the generalized extreme-value family; with only 44 annual maxima, the simpler two-parameter model avoids estimating an additional shape parameter, though this choice constrains the tail. Uncertainty intervals and a bootstrap goodness-of-fit p-value use 1,000 parametric bootstrap samples, refitting each simulated sample by the same method.
+
+Empirical return periods use the Weibull plotting position, \(T=(n+1)/(n+1-r)\), where \(r\) is the ascending rank. Return levels are the fitted temperature quantiles with exceedance probability \(1/T\). The fitted model assumes the annual maxima are independent and stationary.
+
+```{r}
+source("scripts/reportscripts/extreme_value.R")
+```
+
+## Return levels for all towers
+
+The table gives method-of-moments Gumbel parameters (`mu` and `beta`), the Kolmogorov–Smirnov distance (`D`) and its parametric-bootstrap p-value, and estimated return levels with 95% bootstrap confidence intervals.
+
+```{r}
+knitr::kable(
+  dplyr::left_join(
+    eva_summary,
+    tidyr::pivot_wider(
+      return_level_table,
+      names_from = return_period_years,
+      values_from = c(return_level_C, lower_95_CI_C, upper_95_CI_C),
+      names_glue = "T{return_period_years}_{.value}"
+    ),
+    by = "site_id"
+  ),
+  digits = 2,
+  caption = "Gumbel fit diagnostics and annual-maximum return levels by tower"
+)
+```
+
+## US-Ro5 diagnostics
+
+The Q–Q plot compares observed annual maxima with the fitted Gumbel quantiles; closer agreement with the 1:1 line indicates a better fit.
+
+```{r}
+#| fig-cap: "Gumbel Q–Q diagnostic for US-Ro5 annual maximum daily-mean temperature, 1981–2024."
+
+ggplot2::ggplot(us_ro5_eva$qq, ggplot2::aes(x = theoretical_C, y = observed_C)) +
+  ggplot2::geom_point() +
+  ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  ggplot2::labs(
+    x = "Theoretical Gumbel quantile [°C]",
+    y = "Observed annual maximum [°C]"
+  ) +
+  ggplot2::theme_minimal()
+```
+
+The return-level plot shows the observed maxima at their empirical Weibull return periods, the fitted Gumbel curve, and its 95% bootstrap confidence interval.
+
+```{r}
+#| fig-cap: "Empirical and fitted Gumbel return levels for US-Ro5 annual maximum daily-mean temperature. Shading is the 95% parametric-bootstrap confidence interval."
+
+ggplot2::ggplot() +
+  ggplot2::geom_ribbon(
+    data = us_ro5_eva$return_curve,
+    ggplot2::aes(
+      x = return_period_years,
+      ymin = lower_95_CI_C,
+      ymax = upper_95_CI_C
+    ),
+    alpha = 0.2
+  ) +
+  ggplot2::geom_line(
+    data = us_ro5_eva$return_curve,
+    ggplot2::aes(x = return_period_years, y = return_level_C)
+  ) +
+  ggplot2::geom_point(
+    data = us_ro5_eva$empirical,
+    ggplot2::aes(x = return_period, y = annual_max_C)
+  ) +
+  ggplot2::scale_x_log10(breaks = c(2, 5, 10, 20, 50)) +
+  ggplot2::labs(
+    x = "Return period [years, log scale]",
+    y = "Annual maximum daily-mean temperature [°C]"
+  ) +
+  ggplot2::theme_minimal()
+```
+
+The bootstrap KS statistic compares the fitted and empirical distributions; its p-value is calibrated by simulating from and refitting the fitted Gumbel model.
+
+```{r}
+knitr::kable(
+  data.frame(
+    site_id = us_ro5_eva$site_id,
+    n_years = us_ro5_eva$n_years,
+    KS_D = us_ro5_eva$ks_statistic,
+    bootstrap_p_value = us_ro5_eva$ks_bootstrap_p
+  ),
+  digits = 3,
+  caption = "Parametric-bootstrap Kolmogorov–Smirnov goodness-of-fit measure for US-Ro5"
+)
+```
+
+# Discussion
+
+The 50-year return level is an extrapolation beyond the 44-year common record, so it is more uncertain and depends strongly on the fitted tail model. A return period of 50 years does not mean that such a temperature occurs regularly every 50 years. For US-Ro5, the trend and Pettitt tests did not detect a significant change in annual maxima, but this is not proof of stationarity. At towers where a trend or jump was detected, stationary return levels would mix different climate conditions and should not be interpreted as a constant future risk. Lag-1 autocorrelation and gridded ERA5 data are additional limitations.
+
+# References
+
+**ERA5/FLUXNET:** Site-specific citations and the FLUXNET acknowledgement are listed in the Block 5 report and `data/raw/CITATIONS.txt`. Also cite Pastorello et al. (2020), *Scientific Data*, 7, 225, <https://doi.org/10.1038/s41597-020-0534-3>.
+
+**Methods and software:** Mann–Kendall, Sen's slope, and Pettitt tests were run using the `trend` R package. Gumbel parameters were fitted by the method of moments; uncertainty and goodness-of-fit were assessed by parametric bootstrap. Data handling and graphics use `dplyr`, `tidyr`, `ggplot2`, and `knitr`. Cite R and the package versions used in the final submission.
