@@ -1,5 +1,4 @@
-# Apply the Block 6 trend and change-point tests to each annual temperature series.
-# Requires annual_temperature from alltowers_era5.R and the trend package.
+
 
 if (!requireNamespace("trend", quietly = TRUE)) {
   stop("Package 'trend' is required. Install it with install.packages('trend').")

@@ -1,5 +1,5 @@
 # Build annual temperature series from the ERA5 daily files inside FLUXNET ZIPs.
-# Run from the project root (or source this from the mid-term QMD).
+
 
 zip_files <- list.files(
   file.path("data", "raw"),

@@ -21,7 +21,7 @@ Project repository: <https://github.com/GvonRa/datascience_env_monit>
 
 # Sites and data
 
-This report uses daily ERA5 air temperature (`TA_ERA`, °C) distributed within the FLUXNET ZIP files. ERA5 is reanalysis data, not a direct measurement at the tower. The common complete analysis period is 1981–2024. The annual maximum below means the highest daily mean temperature in a calendar year.
+This report uses daily ERA5 air temperature (`TA_ERA`, °C) distributed within the FLUXNET ZIP files. ERA5 is reanalysis data, not a direct measurement at the tower. The common complete analysis period is 1981–2024, because the data for US-Ro5 is limited until 2024-12-31. The annual maximum below means the highest daily mean temperature in a calendar year.
 
 # Annual series
 
@@ -51,44 +51,47 @@ Each panel shows one annual statistic for all towers. The LOESS curve is a visua
 #| fig-cap: "Annual ERA5 temperature mean and maximum by tower, 1981–2024. Curves show annual values; LOESS lines summarize the visual pattern."
 #| fig-width: 10
 #| fig-height: 7
+library(tidyr)
+library(dplyr)
+library(ggplot2)
 
-annual_temperature_long <- tidyr::pivot_longer(
+annual_temperature_long <- pivot_longer(
   annual_temperature,
   cols = c(annual_mean_C, annual_max_C),
   names_to = "statistic",
   values_to = "temperature_C"
 ) |>
-  dplyr::mutate(
-    statistic = dplyr::recode(
+  mutate(
+    statistic = recode(
       statistic,
       annual_mean_C = "Annual mean",
       annual_max_C = "Annual maximum of daily mean"
     )
   )
 
-ggplot2::ggplot(
+ggplot(
   annual_temperature_long,
-  ggplot2::aes(x = year, y = temperature_C, colour = site_id)
+  aes(x = year, y = temperature_C, colour = site_id)
 ) +
-  ggplot2::geom_line() +
-  ggplot2::geom_smooth(method = "loess", formula = y ~ x, se = FALSE) +
-  ggplot2::facet_wrap(~ statistic, scales = "free_y") +
-  ggplot2::labs(
+  geom_line() +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE) +
+  facet_wrap(~ statistic, scales = "free_y") +
+  labs(
     x = "Year",
     y = "Air temperature [°C]",
     colour = "Tower"
   ) +
-  ggplot2::theme_minimal()
+  theme_minimal()
 ```
 
 Lag-1 autocorrelation describes how strongly each year's value is related to the previous year's value. We will account for this when interpreting the trend-test p-values.
 
 ```{r}
 lag1_autocorrelation <- annual_temperature_long |>
-  dplyr::group_by(site_id, statistic) |>
-  dplyr::summarise(
+  group_by(site_id, statistic) |>
+  summarise(
     lag1_acf = as.numeric(stats::acf(temperature_C, lag.max = 1, plot = FALSE)$acf[2]),
-    n_years = dplyr::n(),
+    n_years = n(),
     .groups = "drop"
   )
 
@@ -99,9 +102,11 @@ knitr::kable(
 )
 ```
 
+# Hier noch einen Plot machen und verstehen was da passiert
+
 # Trend and change-point tests
 
-The Block 6 tutorial introduces linear regression, the Mann–Kendall test with Sen's slope, and Pettitt's change-point test. Linear regression estimates a linear slope; Mann–Kendall tests for a monotonic trend without requiring it to be linear, and Sen's slope estimates its magnitude. Pettitt's test checks for one abrupt shift in the series. We report trend magnitudes in °C per decade and the estimated total change over 1981–2024 (43 elapsed years). The Pettitt magnitude is the difference in mean temperature after versus before its estimated change point.
+The Block 6 tutorial introduces linear regression, the Mann–Kendall test with Sen's slope, and Pettitt's change-point test. Linear regression estimates a linear slope; Mann–Kendall tests for a monotonic trend without requiring it to be linear, and Sen's slope estimates its magnitude. Pettitt's test checks for one abrupt shift in the series. We report trend magnitudes in °C per decade and the estimated total change over 1981–2024. The Pettitt magnitude is the difference in mean temperature after versus before its estimated change point.
 
 The tests below are applied separately to both annual statistics at each tower. A p-value below 0.05 is treated as statistically significant. The tests assume independent annual values; positive lag-1 autocorrelation can make p-values too small, so significance should be interpreted alongside the autocorrelation table above.
 
@@ -160,14 +165,14 @@ The Q–Q plot compares observed annual maxima with the fitted Gumbel quantiles;
 ```{r}
 #| fig-cap: "Gumbel Q–Q diagnostic for US-Ro5 annual maximum daily-mean temperature, 1981–2024."
 
-ggplot2::ggplot(us_ro5_eva$qq, ggplot2::aes(x = theoretical_C, y = observed_C)) +
-  ggplot2::geom_point() +
-  ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
-  ggplot2::labs(
+ggplot(us_ro5_eva$qq, ggplot2::aes(x = theoretical_C, y = observed_C)) +
+  geom_point() +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  labs(
     x = "Theoretical Gumbel quantile [°C]",
     y = "Observed annual maximum [°C]"
   ) +
-  ggplot2::theme_minimal()
+  theme_minimal()
 ```
 
 The return-level plot shows the observed maxima at their empirical Weibull return periods, the fitted Gumbel curve, and its 95% bootstrap confidence interval.
@@ -175,30 +180,30 @@ The return-level plot shows the observed maxima at their empirical Weibull retur
 ```{r}
 #| fig-cap: "Empirical and fitted Gumbel return levels for US-Ro5 annual maximum daily-mean temperature. Shading is the 95% parametric-bootstrap confidence interval."
 
-ggplot2::ggplot() +
-  ggplot2::geom_ribbon(
+ggplot() +
+  geom_ribbon(
     data = us_ro5_eva$return_curve,
-    ggplot2::aes(
+    aes(
       x = return_period_years,
       ymin = lower_95_CI_C,
       ymax = upper_95_CI_C
     ),
     alpha = 0.2
   ) +
-  ggplot2::geom_line(
+  geom_line(
     data = us_ro5_eva$return_curve,
-    ggplot2::aes(x = return_period_years, y = return_level_C)
+    aes(x = return_period_years, y = return_level_C)
   ) +
-  ggplot2::geom_point(
+  geom_point(
     data = us_ro5_eva$empirical,
-    ggplot2::aes(x = return_period, y = annual_max_C)
+    aes(x = return_period, y = annual_max_C)
   ) +
-  ggplot2::scale_x_log10(breaks = c(2, 5, 10, 20, 50)) +
-  ggplot2::labs(
+  scale_x_log10(breaks = c(2, 5, 10, 20, 50)) +
+  labs(
     x = "Return period [years, log scale]",
     y = "Annual maximum daily-mean temperature [°C]"
   ) +
-  ggplot2::theme_minimal()
+  theme_minimal()
 ```
 
 The bootstrap KS statistic compares the fitted and empirical distributions; its p-value is calibrated by simulating from and refitting the fitted Gumbel model.
